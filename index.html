@@ -188,7 +188,7 @@ if (!window.pdfjsLib || !window.PDFLib) {
   toast('Die PDF-Bibliotheken konnten nicht geladen werden. Bitte Internetverbindung prüfen und neu laden.');
 } else {
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
-const {PDFDocument,PDFName,PDFTextField,PDFCheckBox,PDFDropdown,PDFRadioGroup,PDFSignature,PDFOptionList,StandardFonts,rgb} = PDFLib;
+const {PDFDocument,PDFName,PDFTextField,PDFCheckBox,PDFDropdown,PDFRadioGroup,PDFSignature,PDFOptionList,StandardFonts,rgb,LineCapStyle} = PDFLib;
 
 /* ---------- Laden ---------- */
 async function loadFile(file) {
@@ -476,10 +476,18 @@ $('#pages').addEventListener('click', e => {
 });
 
 /* ---------- Speichern ---------- */
+function drawMark(page, r, type) {
+  const s = Math.min(r.width, r.height), x = r.x + (r.width - s) / 2, y = r.y + (r.height - s) / 2, color = rgb(0.04, 0.1, 0.25);
+  if (type === 'radio') { page.drawCircle({x:x + s / 2, y:y + s / 2, size:s * 0.26, color}); return; }
+  const thickness = Math.max(0.8, s * 0.12), a = {x:x + s * 0.2, y:y + s * 0.52}, b = {x:x + s * 0.42, y:y + s * 0.26}, c = {x:x + s * 0.82, y:y + s * 0.8};
+  page.drawLine({start:a, end:b, thickness, color, lineCap:LineCapStyle.Round});
+  page.drawLine({start:b, end:c, thickness, color, lineCap:LineCapStyle.Round});
+}
 async function buildPdf(flat) {
   const doc = await PDFDocument.load(st.bytes, {ignoreEncryption:true});
   const pages = doc.getPages(), helv = await doc.embedFont(StandardFonts.Helvetica);
   let form = null, okAppear = true;
+  const marks = [];
   if (st.fields.length) { try { form = doc.getForm(); form.deleteXFA(); } catch (e) { form = null; } }
   const draws = [];
   if (form) for (const f of st.fields) {
@@ -508,7 +516,18 @@ async function buildPdf(flat) {
   if (form) {
     for (const f of st.fields) if (f.type === 'sig' && f.value) { try { form.removeField(form.getSignature(f.name)); } catch (e) {} }
     try { form.updateFieldAppearances(helv); } catch (e) { okAppear = false; console.warn(e); }
+    if (flat && okAppear) {
+      // Haken selbst zeichnen: Original-Darstellungen verlieren beim Fixieren oft ihre Schrift (ZapfDingbats)
+      for (const f of st.fields) {
+        if (f.type !== 'check' && f.type !== 'radio') continue;
+        const on = f.widgets.filter(w => f.type === 'check' ? f.value : (f.value !== '' && f.options[w.i] === f.value));
+        if (!on.length) continue;
+        on.forEach(w => marks.push([w.page, w.rect, f.type]));
+        try { f.type === 'check' ? form.getCheckBox(f.name).uncheck() : form.getRadioGroup(f.name).clear(); } catch (e) {}
+      }
+    }
     if (flat && okAppear) { try { form.flatten({updateFieldAppearances:false}); } catch (e) { console.warn('flatten', e); } }
+    for (const [p, r, t] of marks) drawMark(pages[p], r, t);
   }
   return doc.save({updateFieldAppearances:false});
 }
